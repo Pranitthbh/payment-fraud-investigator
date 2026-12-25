@@ -17,5 +17,22 @@ services:
       interval: 2s
       retries: 30
 
+  dashboard:
+    build: .
+    environment:
+      DB_HOST: db
+      APP_PASSWORD: ${APP_PASSWORD:?run scripts/make_env.py first} # not the admin password
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./results:/app/results:ro # new results show without a rebuild
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", ".venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health')"]
+      interval: 3s
+      retries: 20
+
 volumes:
   pgdata:
