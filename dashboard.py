@@ -30,6 +30,7 @@ STATUS = {
     "rejected": "Rejected",
     "failed": "Stopped at a limit",
 }
+NO_DATABASE = "The dashboard can't reach the database. Start it with: docker compose up -d --wait. Then reload this page."
 RECOMMENDATION = {"fraud": ":red[:material/warning: Fraud]", "not_fraud": ":green[:material/check_circle: Not fraud]"}
 
 
@@ -213,12 +214,10 @@ def waiting_cases(waiting: pd.DataFrame, cases: pd.DataFrame) -> None:
             st.markdown(":gray[**Approve is off until you enter your name.** "
                         "Every saved report records who approved it.]")
         with st.container(horizontal=True):
-            if st.button("Approve report", type="primary", disabled=not person.strip()):
-                decide(f"Case {number} approved. Its report is saved.", harness.approve, number, person)
-            with st.popover("Reject report"):
+            st.button("Approve report", type="primary", disabled=not person.strip(), on_click=decide, args=[number, True])
+            with st.popover("Reject report", key=f"reject_{number}"):  # closed again for each case
                 st.write(f"Case {number} will be closed and its report will not be saved. You cannot undo this.")
-                if st.button(f"Reject case {number}"):
-                    decide(f"Case {number} rejected.", harness.reject, number)
+                st.button(f"Reject case {number}", on_click=decide, args=[number, False])
 
 
 def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
@@ -329,15 +328,20 @@ def facts(found: dict[str, dict], category: str) -> list[tuple[str, list[tuple[s
     return groups
 
 
-def decide(done: str, action, *values) -> None:
+def decide(number: int, approve: bool) -> None:
+    """Runs before the page is built again, so the page always shows the newest status."""
     try:
         with connect("fraud_app") as conn:
-            action(conn, *values)
+            if approve:
+                harness.approve(conn, number, st.session_state[f"name_{number}"])
+            else:
+                harness.reject(conn, number)
     except ValueError as error:
-        st.error(f"{error}. Reload the page to see the newest status.")
+        st.error(f"{error}. Nothing was changed.")
+    except psycopg.OperationalError:
+        st.error(NO_DATABASE)
     else:
-        st.toast(done)
-        st.rerun()
+        st.toast(f"Case {number} approved. Its report is saved." if approve else f"Case {number} rejected.")
 
 
 def model_results() -> None:
@@ -495,4 +499,4 @@ st.sidebar.markdown(":gray[Student project. All payments are simulated.]")
 try:
     page.run()
 except psycopg.OperationalError:
-    st.error("The dashboard can't reach the database. Start it with: docker compose up -d --wait. Then reload this page.")
+    st.error(NO_DATABASE)
