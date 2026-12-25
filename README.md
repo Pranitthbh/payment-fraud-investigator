@@ -5,7 +5,7 @@
 A PyTorch model gives every card payment a risk score. An AI agent then investigates risky payments with four read-only
 tools and drafts a report. A person must approve the report before it is saved.
 
-**Student project. All payments, customers and merchants are simulated.** Built with an AI coding assistant (Claude).
+**Student project. All payments, customers and merchants are simulated.**
 
 ![The dashboard](docs/demo.gif)
 
