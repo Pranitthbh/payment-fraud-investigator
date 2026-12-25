@@ -1,0 +1,23 @@
+# Colours were checked: every text colour has a contrast of at least 5.5 to 1 on both backgrounds.
+[theme]
+base = "light"
+primaryColor = "#1F5F7A"
+backgroundColor = "#F6F8F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1B2730"
+borderColor = "#D5DCE1"
+redTextColor = "#A93226"
+orangeTextColor = "#8A5A00"
+greenTextColor = "#2F6B4F"
+grayTextColor = "#566570"
+baseRadius = "4px"
+baseFontSize = 16
+headingFontSizes = ["1.9rem", "1.35rem", "1.1rem"]
+headingFontWeights = [650, 600, 600]
+metricValueFontSize = "1.7rem"
+metricValueFontWeight = 600
+paddingTop = "2.5rem"
+showSidebarBorder = true
+[theme.sidebar]
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EDF2F5"

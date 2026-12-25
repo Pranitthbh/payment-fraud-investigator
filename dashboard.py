@@ -19,6 +19,14 @@ NAMES = {
     "gradient_boosting": "Gradient boosting",
     "pytorch": "PyTorch network",
 }
+STATUS = {
+    "running": "In progress",
+    "waiting_for_approval": "Waiting for you",
+    "approved": "Approved",
+    "rejected": "Rejected",
+    "failed": "Stopped at a limit",
+}
+RECOMMENDATION = {"fraud": ":red[:material/warning: Fraud]", "not_fraud": ":green[:material/check_circle: Not fraud]"}
 
 
 def read(query: str, *values) -> pd.DataFrame:
@@ -31,6 +39,21 @@ def results(name: str) -> dict | None:
     path = RESULTS / f"{name}.json"
     return json.loads(path.read_text()) if path.exists() else None
 
+
+def money(amount) -> str:
+    return f"${amount:,.2f}"
+
+
+def score_text(score) -> str:
+    """Never shows 1.00 or 0.00, because the model is never completely sure."""
+    if pd.isna(score):
+        return "None"
+    return "over 0.99" if score > 0.99 else "under 0.01" if score < 0.01 else f"{score:.2f}"
+
+
+def plain(text: object) -> str:
+    """Text from the database inside Markdown: $ must not start a formula."""
+    return str(text).replace("$", "\\$")
 
 
 def risky_payments() -> None:
@@ -63,12 +86,15 @@ def risky_payments() -> None:
 
 
 def case_reports() -> None:
-    st.header("Case reports")
+    st.title("Case reports")
     cases = read("""
-        SELECT i.investigation_id, i.payment_id, i.status, i.saved_state->'draft' AS draft, i.updated_at,
-               p.amount, p.category, p.paid_at, r.approved_by, r.approved_at
+        SELECT i.investigation_id, i.payment_id, i.status, i.saved_state->'draft' AS draft,
+               p.amount::float8 AS amount, p.category, p.paid_at, m.name AS merchant, r.approved_by, r.approved_at,
+               (SELECT score FROM model_scores AS s WHERE s.payment_id = i.payment_id
+                ORDER BY scored_at DESC LIMIT 1) AS score
         FROM investigations AS i
         JOIN payments AS p USING (payment_id)
+        JOIN merchants AS m USING (merchant_id)
         LEFT JOIN case_reports AS r USING (investigation_id)
         WHERE NOT i.saved_state ? 'evaluation'
         ORDER BY i.investigation_id DESC
@@ -76,36 +102,144 @@ def case_reports() -> None:
     if cases.empty:
         st.info("No cases yet. Start one with: uv run --env-file .env python -m agent.investigate payment NUMBER")
         return
-    waiting = cases[cases.status == "waiting_for_approval"]
-    st.subheader(f"Waiting for you ({len(waiting)})")
+    is_waiting = cases.status == "waiting_for_approval"
+    waiting_cases(cases[is_waiting], cases)
+    other_cases(cases[~is_waiting], cases)
+
+
+def waiting_cases(waiting: pd.DataFrame, cases: pd.DataFrame) -> None:
     if waiting.empty:
-        st.write("Nothing to approve.")
-    person = st.text_input("Your name", help="Saved with every report you approve") if len(waiting) else ""
-    for row in waiting.itertuples():
+        st.write("No report is waiting for your decision.")
+        return
+    st.write("1 report is waiting for your decision." if len(waiting) == 1
+             else f"{len(waiting)} reports are waiting for your decision.")
+    rows = {row.investigation_id: row for row in waiting.itertuples()}
+    number = st.selectbox("Open case", rows, format_func=lambda n: f"Case {n}: {money(rows[n].amount)}, {rows[n].category}") \
+        if len(rows) > 1 else next(iter(rows))
+    with st.container(border=True):
+        show_case(rows[number], cases)
+        st.subheader("Your decision")
+        person = st.text_input("Your name", max_chars=100)
+        if person.strip():
+            st.markdown(":gray[Your name will be saved with the report.]")
+        else:
+            st.markdown(":gray[**Approve is off until you enter your name and press Enter.** "
+                        "Every saved report records who approved it.]")
+        with st.container(horizontal=True):
+            if st.button("Approve report", type="primary", disabled=not person.strip()):
+                decide(harness.approve, number, person)
+            with st.popover("Reject report"):
+                st.write(f"Case {number} will be closed and its report will not be saved. You cannot undo this.")
+                if st.button("Yes, reject it"):
+                    decide(harness.reject, number)
+
+
+def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
+    st.header("Other cases")
+    if others.empty:
+        st.write("No finished cases yet.")
+        return
+    st.markdown(":gray[Select a row to read the case.]")
+    table = pd.DataFrame({
+        "Case": others.investigation_id,
+        "Amount": others.amount.map(money),
+        "Risk score": others.score.map(score_text),
+        "AI recommends": [(d or {}).get("recommendation", "no report").replace("_", " ").capitalize() for d in others.draft],
+        "Status": others.status.map(STATUS),
+        "Payment": others.payment_id.astype(str),
+    })
+    chosen = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row").selection.rows
+    if chosen:
+        row = next(others.iloc[chosen].itertuples())
         with st.container(border=True):
-            show_case(row)
-            approve, reject, _ = st.columns([1, 1, 4])
-            if approve.button("Approve", key=f"approve{row.investigation_id}", type="primary", disabled=not person.strip()):
-                decide(harness.approve, row.investigation_id, person)
-            if reject.button("Reject", key=f"reject{row.investigation_id}"):
-                decide(harness.reject, row.investigation_id)
-    st.subheader("Finished and open cases")
-    for row in cases[cases.status != "waiting_for_approval"].itertuples():
-        with st.expander(f"Case {row.investigation_id}: payment {row.payment_id}, {row.status}"):
-            show_case(row)
+            show_case(row, cases)
             if row.status == "approved":
-                st.caption(f"Approved by {row.approved_by} on {row.approved_at:%d %B %Y, %H:%M}")
+                st.text(f"Approved by {row.approved_by} on {row.approved_at:%d %B %Y, %H:%M}")
 
 
-def show_case(row) -> None:
-    st.markdown(f"**Case {row.investigation_id}** · payment {row.payment_id} · ${row.amount} · {row.category} · "
-                f"{row.paid_at:%d %B %Y, %H:%M}")
+def show_case(row, cases: pd.DataFrame) -> None:
+    st.header(plain(f"Case {row.investigation_id}: {money(row.amount)} at {row.merchant}"))
+    st.markdown(f":gray[Payment {row.payment_id} · {row.category} · {row.paid_at:%d %B %Y, %H:%M} · {STATUS[row.status]}]")
+    with st.container(horizontal=True, gap="large"):
+        st.metric("Amount", money(row.amount), width="content")
+        st.metric("Risk score", score_text(row.score), width="content",
+                  help=f"0 is low risk, 1 is high risk. The alert level is {tools.alert_level():.2f}.")
+        st.metric("AI recommends", RECOMMENDATION[row.draft["recommendation"]] if row.draft else "No report yet", width="content")
+    same = cases[cases.payment_id == row.payment_id].sort_values("investigation_id")
+    if len(same) > 1:
+        names = [f"case {c.investigation_id} ({STATUS[c.status].lower()})" for c in same.itertuples()]
+        st.markdown(f":orange[:material/content_copy: **This payment has {len(same)} cases:** "
+                    f"{', '.join(names[:-1])} and {names[-1]}.]")
+
+    st.subheader("What the tools found")
+    found = tool_results(row.investigation_id)
+    groups = facts(found, row.category)
+    if groups:
+        st.markdown(":gray[Numbers from the database, saved while the agent worked. Use them to check the AI's text.]")
+        for column, part in zip(st.columns(2, gap="medium"), (groups[:2], groups[2:])):
+            for title, lines in part:
+                column.markdown(plain(f"**{title}**\n" + "\n".join(f"- :gray[{name}:] {value}" for name, value in lines)))
+        earlier = found.get("customer_history", {}).get("last_payments_newest_first")
+        if earlier:
+            with st.expander("This customer's last payments before this one"):
+                st.dataframe(pd.DataFrame({
+                    "Time": [p["paid_at"] for p in earlier],
+                    "Amount": [money(p["amount"]) for p in earlier],
+                    "Category": [p["category"] for p in earlier],
+                }), hide_index=True)
+    else:
+        st.write("The agent has not used a tool yet.")
+
+    st.subheader("Report written by the AI")
     if row.draft:
-        st.markdown("Recommendation: " + (":material/warning: **Fraud**" if row.draft["recommendation"] == "fraud"
-                                          else ":material/check_circle: **Not fraud**"))
         st.text(row.draft["report"])  # plain text: the AI wrote it, so it is never run as Markdown or HTML
     else:
         st.write("No report yet.")
+
+
+def tool_results(case: int) -> dict[str, dict]:
+    """The last good answer of each tool, from the saved steps."""
+    steps = read("SELECT details->>'name' AS name, details->'result' AS result FROM agent_steps "
+                 "WHERE investigation_id = %s AND kind = 'tool' AND NOT details->'result' ? 'error' ORDER BY step_number", case)
+    return dict(zip(steps.name, steps.result))
+
+
+def facts(found: dict[str, dict], category: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Turn the saved tool answers into short lines. A fact that was not saved is left out."""
+    groups = []
+    if h := found.get("customer_history"):
+        lines = [("Payments", f"{h['payments']:,}")]
+        if h["payments"]:
+            lines += [("Average amount", money(h["average_amount"])), ("Biggest amount", money(h["biggest_amount"])),
+                      ("At night, 22:00 to 06:00", f"{h['percent_at_night_22h_to_6h']}%")]
+        lines.append(("Last 24 hours", f"{h['payments_last_24_hours']} payments, {money(h['spent_last_24_hours'])}"))
+        if (big := h.get("payments_over_3_times_average_in_last_48_hours")) is not None:
+            lines.append(("Over 3 times the average, last 48 hours", ", ".join(money(p["amount"]) for p in big) or "none"))
+        groups.append((f"Customer, last {h['days']} days", lines))
+    if s := found.get("similar_payments"):
+        own, everyone = s["this_customer_same_category_before"], s["all_customers_same_category_last_30_days"]
+        lines = [("This customer before", f"{own['payments']:,} payments"
+                  + (f", {money(own['average_amount'])} on average" if own["payments"] else ""))]
+        if own["payments"] and "payments_this_big_or_bigger" in own:
+            lines.append(("This big or bigger", f"{own['payments_this_big_or_bigger']:,} of {own['payments']:,}"))
+        if everyone["payments"]:
+            lines += [("All customers, median, 30 days", money(everyone["median_amount"])),
+                      ("Smaller than this payment", f"{everyone['percent_smaller_than_this_payment']}%")]
+        groups.append((f"Same category ({category})", lines))
+    if m := found.get("merchant_summary"):
+        lines = [("Payments", f"{m['payments_last_30_days']:,}")]
+        if m["payments_last_30_days"]:
+            lines += [("Average amount", money(m["average_amount"])), ("Biggest amount", money(m["biggest_amount"]))]
+        before = m["earlier_payments_by_this_customer"]
+        lines.append(("This customer paid here before", f"yes, {before:,} payments" if before else "no"))
+        groups.append(("Merchant, last 30 days", lines))
+    if f := found.get("model_score"):
+        lines = [("Risk score", score_text(f["risk_score"])), ("Alert level", f"{f['alert_level']:.2f}"),
+                 ("Model says", "fraud" if f["risk_score"] >= f["alert_level"] else "not fraud")]
+        if "earlier_months" in f:
+            lines.append(("Earlier months", f["earlier_months"]))
+        groups.append(("Fraud model", lines))
+    return groups
 
 
 def decide(action, *values) -> None:
@@ -218,12 +352,15 @@ def agent_logs() -> None:
             st.json(step.details)
 
 
-st.set_page_config("Payment Fraud Investigator", ":material/search:", layout="wide")
-st.sidebar.caption("Student project. All payments are simulated.")
-st.navigation([
+page = st.navigation([
     st.Page(risky_payments, title="Risky payments", icon=":material/warning:"),
     st.Page(case_reports, title="Case reports", icon=":material/description:"),
     st.Page(model_results, title="Model results", icon=":material/analytics:"),
     st.Page(drift, title="Drift", icon=":material/timeline:"),
     st.Page(agent_logs, title="Agent logs", icon=":material/list_alt:"),
-]).run()
+])
+# Case reports are read like a document, so that page is narrower.
+st.set_page_config(f"{page.title} | Payment Fraud Investigator", ":material/search:",
+                   layout="centered" if page.title == "Case reports" else "wide")
+st.sidebar.markdown(":gray[Student project. All payments are simulated.]")
+page.run()

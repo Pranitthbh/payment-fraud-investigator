@@ -7,6 +7,7 @@ RUN uv sync --locked --no-default-groups --no-cache
 RUN useradd app
 COPY --chown=app fraud fraud
 COPY --chown=app agent agent
+COPY --chown=app .streamlit .streamlit
 COPY --chown=app dashboard.py ./
 USER app
-CMD [".venv/bin/streamlit", "run", "dashboard.py", "--server.address=0.0.0.0", "--server.headless=true", "--theme.base=light", "--client.toolbarMode=viewer", "--browser.gatherUsageStats=false"]
+CMD [".venv/bin/streamlit", "run", "dashboard.py", "--server.address=0.0.0.0", "--server.headless=true", "--client.toolbarMode=viewer", "--browser.gatherUsageStats=false"]
