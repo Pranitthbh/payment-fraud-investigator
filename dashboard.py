@@ -68,8 +68,11 @@ FILTERS = ("dates", "category", "amount", "score")  # also their names in the pa
 
 
 def risky_payments() -> None:
-    level = tools.alert_level()
     st.title("Risky payments")
+    if not results("models"):
+        st.info("No risk scores yet. Train the models first (see the README).")
+        return
+    level = tools.alert_level()
     payments = read("""
         SELECT payment_id, paid_at, p.amount::float8 AS amount, p.category, m.name AS merchant,
                c.first_name || ' ' || c.last_name AS customer, c.city, c.state, c.job, score
