@@ -16,7 +16,7 @@ headingFontSizes = ["1.9rem", "1.35rem", "1.1rem"]
 headingFontWeights = [650, 600, 600]
 metricValueFontSize = "1.7rem"
 metricValueFontWeight = 600
-paddingTop = "2.5rem"
+paddingTop = "1rem"
 showSidebarBorder = true
 [theme.sidebar]
 backgroundColor = "#FFFFFF"

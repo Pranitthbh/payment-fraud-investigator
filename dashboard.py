@@ -3,6 +3,7 @@
 Run everything with: docker compose up -d --wait, then open http://localhost:8501
 """
 import json
+import math
 from pathlib import Path
 
 import altair as alt
@@ -56,33 +57,104 @@ def plain(text: object) -> str:
     return str(text).replace("$", "\\$")
 
 
+FILTERS = ("filter_dates", "filter_categories", "filter_amount", "filter_score")
+
+
 def risky_payments() -> None:
     level = tools.alert_level()
-    st.header("Risky payments")
-    st.write(f"Payments from July to December 2020 with a risk score of {level:.2f} or more. "
-             "That cut-off was chosen on earlier data.")
-    table = read("""
-        SELECT payment_id, paid_at, amount::float8 AS amount, category, m.name AS merchant,
-               c.first_name || ' ' || c.last_name AS customer, score
+    st.title("Risky payments")
+    payments = read("""
+        SELECT payment_id, paid_at, p.amount::float8 AS amount, p.category, m.name AS merchant,
+               c.first_name || ' ' || c.last_name AS customer, c.city, c.state, c.job, score
         FROM model_scores
-        JOIN payments USING (payment_id)
+        JOIN payments AS p USING (payment_id)
         JOIN customers AS c USING (customer_id)
         JOIN merchants AS m USING (merchant_id)
         WHERE paid_at >= '2020-07-01' AND score >= %s
           AND model_version = (SELECT model_version FROM model_scores ORDER BY scored_at DESC LIMIT 1)
         ORDER BY paid_at DESC
     """, level)
-    left, right = st.columns(2)
-    left.metric("Risky payments", f"{len(table):,}")
-    right.metric("Total amount", f"${table.amount.sum():,.0f}")
-    st.dataframe(table, hide_index=True, height=560, column_config={
-        "payment_id": "Payment",
-        "paid_at": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
-        "amount": st.column_config.NumberColumn("Amount", format="$%.2f"),
-        "category": "Category", "merchant": st.column_config.TextColumn("Merchant", width=190), "customer": "Customer",
-        "score": st.column_config.ProgressColumn("Risk score", width=150, min_value=0, max_value=1, format="%.2f"),
-    })
-    st.caption("To investigate one: uv run --env-file .env python -m agent.investigate payment NUMBER")
+    if payments.empty:
+        st.info("No risk scores yet. Train the models first (see the README).")
+        return
+    st.write(plain(f"**{len(payments):,} payments** from July to December 2020 have a risk score of {level:.2f} or more, "
+                   f"{money(payments.amount.sum())} in total. This alert level was chosen on earlier data."))
+    shown = filter_payments(payments, level)
+    if shown.empty:
+        st.info("No payment matches these filters. Make a range wider, or clear the filters.")
+        return
+    st.markdown(plain(f"Showing **{len(shown):,} of {len(payments):,}** payments, {money(shown.amount.sum())}. "
+                      ":gray[Select a row to see the payment.]"))
+    table = shown[["paid_at", "amount", "score", "category", "merchant", "customer", "payment_id"]]
+    chosen = st.dataframe(
+        table.assign(score=table.score.map(score_text), payment_id=table.payment_id.astype(str)),
+        hide_index=True, on_select="rerun", selection_mode="single-row",
+        # Other filters give another table, so an old selection never points at the wrong payment.
+        key=f"payments{hash(tuple(shown.payment_id))}",
+        column_config={
+            "paid_at": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
+            "amount": st.column_config.NumberColumn("Amount", format="dollar"),
+            "score": "Risk score", "category": "Category", "merchant": "Merchant", "customer": "Customer", "payment_id": "Payment",
+        },
+    ).selection.rows
+    if chosen:
+        show_payment(next(shown.iloc[chosen].itertuples()))
+
+
+def filter_payments(payments: pd.DataFrame, level: float) -> pd.DataFrame:
+    first, last = payments.paid_at.min().date(), payments.paid_at.max().date()
+    top = math.ceil(payments.amount.max())
+    lowest = round(level, 2)
+    dates, categories, amounts, scores = st.columns(4, gap="medium")
+    chosen_dates = dates.date_input("Dates", (first, last), first, last, format="DD/MM/YYYY", key=FILTERS[0])
+    chosen_categories = categories.multiselect("Category", sorted(payments.category.unique()), placeholder="All", key=FILTERS[1])
+    low, high = amounts.slider("Amount", 0, top, (0, top), format="$%d", key=FILTERS[2])
+    least, most = scores.slider("Risk score", lowest, 1.0, (lowest, 1.0), 0.01, key=FILTERS[3])
+    st.button("Clear filters", on_click=lambda: [st.session_state.pop(key, None) for key in FILTERS])
+    keep = payments.amount.between(low, high) & payments.score.round(2).between(least, most)
+    if len(chosen_dates) == 2:  # only one date while a person is still choosing
+        keep &= payments.paid_at.dt.date.between(*chosen_dates)
+    if chosen_categories:
+        keep &= payments.category.isin(chosen_categories)
+    return payments[keep]
+
+
+def show_payment(row) -> None:
+    with st.container(border=True):
+        st.header(f"Payment {row.payment_id}")
+        with st.container(horizontal=True, gap="medium"):
+            st.metric("Amount", money(row.amount), width="content")
+            st.metric("Risk score", score_text(row.score), width="content")
+        left, right = st.columns(2, gap="medium")
+        left.markdown(plain(f"**Payment**\n- :gray[Time:] {row.paid_at:%A %d %B %Y, %H:%M}\n- :gray[Category:] {row.category}\n"
+                            f"- :gray[Merchant:] {row.merchant}"))
+        right.markdown(plain(f"**Customer**\n- :gray[Name:] {row.customer}\n- :gray[Job:] {row.job}\n"
+                             f"- :gray[Home:] {row.city}, {row.state}"))
+        st.subheader("Earlier payments by this customer (last 10)")
+        earlier = read("""
+            SELECT paid_at, amount::float8 AS amount, category, m.name AS merchant
+            FROM payments JOIN merchants AS m USING (merchant_id)
+            WHERE customer_id = (SELECT customer_id FROM payments WHERE payment_id = %s) AND payment_id < %s
+            ORDER BY payment_id DESC LIMIT 10
+        """, row.payment_id, row.payment_id)
+        if earlier.empty:
+            st.write("This is the customer's first payment.")
+        else:
+            st.dataframe(earlier, hide_index=True, column_config={
+                "paid_at": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
+                "amount": st.column_config.NumberColumn("Amount", format="dollar"),
+                "category": "Category", "merchant": "Merchant",
+            })
+        st.subheader("Investigation")
+        cases = read("SELECT investigation_id, status FROM investigations "
+                     "WHERE payment_id = %s AND NOT saved_state ? 'evaluation' ORDER BY investigation_id", row.payment_id)
+        if cases.empty:
+            st.write("No case yet. Start the agent in a terminal:")
+        else:
+            st.write("Already investigated: " + ", ".join(
+                f"case {c.investigation_id} ({STATUS[c.status].lower()})" for c in cases.itertuples())
+                + ". Read it on the Case reports page. To investigate again:")
+        st.code(f"uv run --env-file .env python -m agent.investigate payment {row.payment_id}", language="bash", wrap_lines=True)
 
 
 def case_reports() -> None:
@@ -144,8 +216,8 @@ def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
         "Case": others.investigation_id,
         "Amount": others.amount.map(money),
         "Risk score": others.score.map(score_text),
-        "AI recommends": [(d or {}).get("recommendation", "no report").replace("_", " ").capitalize() for d in others.draft],
         "Status": others.status.map(STATUS),
+        "AI recommends": [(d or {}).get("recommendation", "no report").replace("_", " ").capitalize() for d in others.draft],
         "Payment": others.payment_id.astype(str),
     })
     chosen = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row").selection.rows
@@ -160,7 +232,7 @@ def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
 def show_case(row, cases: pd.DataFrame) -> None:
     st.header(plain(f"Case {row.investigation_id}: {money(row.amount)} at {row.merchant}"))
     st.markdown(f":gray[Payment {row.payment_id} · {row.category} · {row.paid_at:%d %B %Y, %H:%M} · {STATUS[row.status]}]")
-    with st.container(horizontal=True, gap="large"):
+    with st.container(horizontal=True, gap="medium"):
         st.metric("Amount", money(row.amount), width="content")
         st.metric("Risk score", score_text(row.score), width="content",
                   help=f"0 is low risk, 1 is high risk. The alert level is {tools.alert_level():.2f}.")
