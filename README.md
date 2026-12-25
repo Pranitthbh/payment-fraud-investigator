@@ -2,7 +2,7 @@
 
 ![Tests](https://github.com/Pranitthbh/payment-fraud-investigator/actions/workflows/tests.yml/badge.svg)
 
-A PyTorch model gives every card payment a risk score. An AI agent then investigates risky payments with five read-only
+A PyTorch model gives every card payment a risk score. An AI agent then investigates risky payments with four read-only
 tools and drafts a report. A person must approve the report before it is saved.
 
 **Student project. All payments, customers and merchants are simulated.** Built with an AI coding assistant (Claude).
@@ -35,10 +35,13 @@ before any AI model ran on a case, and are used only once.
 |---|---|---|
 | 12 open cases, first version | 7 of 12 | 10 of 12 |
 | 12 open cases, final version | 9 of 12 | 10 of 12 |
-| 8 locked cases | not run yet | not run yet |
+| **8 locked cases, used once** | **3 of 8** | **2 of 8** |
 
-**So far the agent does not beat the model score alone.** It caught 6 of 7 frauds (score alone: 5), but it
-also called 2 of 5 honest payments fraud (score alone: 0). Its use is the written report with facts for the person who decides.
+**The agent is not proven better than the model score alone.** On the locked cases both did badly, and one case more is too
+small a difference to mean anything. The agent caught 2 of 3 locked frauds (score alone: 0), but also called 4 of 5 honest
+payments fraud (score alone: 3). In three of its five mistakes it called a small payment fraud because of big payments
+shortly before, a rule that was added to its instructions while working on the open cases. What the agent does add is a
+written report with facts for the person who decides.
 
 ![A report waiting for a person to approve it](docs/dashboard.png)
 
@@ -93,7 +96,7 @@ Tests: `uv run --env-file .env pytest`. Ten SQL queries are in [`queries/`](quer
 ## Limits
 
 - The data is simulated and its fraud patterns are simple. Real fraud is harder, so real scores would be lower.
-- 20 agent cases are very few. The agent numbers are a check, not proof.
+- 20 agent cases are very few. The agent numbers are a rough check, not proof.
 - The agent was only tested on payments where the model was unsure (score 0.1 to 0.9), half of them fraud. In real life
   almost all payments are honest.
 - The intervals cover different customers, not training again with another random start.

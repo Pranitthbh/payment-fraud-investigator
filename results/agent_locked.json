@@ -1,0 +1,111 @@
+{
+  "model": "qwen2.5:7b",
+  "alert_level": 0.4387926459312439,
+  "summary": {
+    "cases": 8,
+    "agent_correct": 3,
+    "score_alone_correct": 2,
+    "agent_unfinished": 0,
+    "agent_agrees_with_score": 5,
+    "tokens": 55848,
+    "seconds": 275
+  },
+  "rows": [
+    {
+      "case": 119,
+      "payment_id": 1687820,
+      "answer": "not_fraud",
+      "score": 0.1440000832080841,
+      "score_alone": "not_fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 7929,
+      "seconds": 40.5
+    },
+    {
+      "case": 120,
+      "payment_id": 1501483,
+      "answer": "fraud",
+      "score": 0.4048021733760834,
+      "score_alone": "not_fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 7248,
+      "seconds": 48.3
+    },
+    {
+      "case": 121,
+      "payment_id": 1570626,
+      "answer": "fraud",
+      "score": 0.11339219659566879,
+      "score_alone": "not_fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 5385,
+      "seconds": 21.9
+    },
+    {
+      "case": 122,
+      "payment_id": 1457604,
+      "answer": "not_fraud",
+      "score": 0.5575017929077148,
+      "score_alone": "fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 7198,
+      "seconds": 37.7
+    },
+    {
+      "case": 123,
+      "payment_id": 1346892,
+      "answer": "not_fraud",
+      "score": 0.8487282991409302,
+      "score_alone": "fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 7061,
+      "seconds": 31.8
+    },
+    {
+      "case": 124,
+      "payment_id": 1801871,
+      "answer": "fraud",
+      "score": 0.14137913286685944,
+      "score_alone": "not_fraud",
+      "agent": "not_fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 6919,
+      "seconds": 25.7
+    },
+    {
+      "case": 125,
+      "payment_id": 1553420,
+      "answer": "not_fraud",
+      "score": 0.10951171815395355,
+      "score_alone": "not_fraud",
+      "agent": "not_fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 6871,
+      "seconds": 30.3
+    },
+    {
+      "case": 126,
+      "payment_id": 1504993,
+      "answer": "not_fraud",
+      "score": 0.8869982957839966,
+      "score_alone": "fraud",
+      "agent": "fraud",
+      "status": "waiting_for_approval",
+      "steps": 10,
+      "tokens": 7237,
+      "seconds": 39.1
+    }
+  ]
+}
