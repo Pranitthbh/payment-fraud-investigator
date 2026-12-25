@@ -8,6 +8,7 @@ from pathlib import Path
 
 import altair as alt
 import pandas as pd
+import psycopg
 import streamlit as st
 
 from agent import harness, tools
@@ -50,8 +51,12 @@ def money(amount) -> str:
 def score_text(score) -> str:
     """Never shows 1.00 or 0.00, because the model is never completely sure."""
     if pd.isna(score):
-        return "None"
+        return "no score"
     return "over 0.99" if score > 0.99 else "under 0.01" if score < 0.01 else f"{score:.2f}"
+
+
+def count(number: int, word: str) -> str:
+    return f"{number:,} {word}" + ("" if number == 1 else "s")
 
 
 def plain(text: object) -> str:
@@ -59,7 +64,7 @@ def plain(text: object) -> str:
     return str(text).replace("$", "\\$")
 
 
-FILTERS = ("filter_dates", "filter_categories", "filter_amount", "filter_score")
+FILTERS = ("dates", "category", "amount", "score")  # also their names in the page address
 
 
 def risky_payments() -> None:
@@ -86,11 +91,11 @@ def risky_payments() -> None:
         st.info("No payment matches these filters. Make a range wider, or clear the filters.")
         return
     st.markdown(plain(f"Showing **{len(shown):,} of {len(payments):,}** payments, {money(shown.amount.sum())}. "
-                      ":gray[Select a row to see the payment.]"))
+                      ":gray[Select a row to see the payment below the table.]"))
     table = shown[["paid_at", "amount", "score", "category", "merchant", "customer", "payment_id"]]
     chosen = st.dataframe(
         table.assign(score=table.score.map(score_text), payment_id=table.payment_id.astype(str)),
-        hide_index=True, on_select="rerun", selection_mode="single-row",
+        hide_index=True, on_select="rerun", selection_mode="single-row", alt="Risky payments",
         # Other filters give another table, so an old selection never points at the wrong payment.
         key=f"payments{hash(tuple(shown.payment_id))}",
         column_config={
@@ -108,14 +113,17 @@ def filter_payments(payments: pd.DataFrame, level: float) -> pd.DataFrame:
     top = math.ceil(payments.amount.max())
     lowest = round(level, 2)
     dates, categories, amounts, scores = st.columns(4, gap="medium")
-    chosen_dates = dates.date_input("Dates", (first, last), first, last, format="DD/MM/YYYY", key=FILTERS[0])
-    chosen_categories = categories.multiselect("Category", sorted(payments.category.unique()), placeholder="All", key=FILTERS[1])
-    low, high = amounts.slider("Amount", 0, top, (0, top), format="dollar", key=FILTERS[2])
-    least, most = scores.slider("Risk score", lowest, 1.0, (lowest, 1.0), 0.01, key=FILTERS[3])
-    st.button("Clear filters", on_click=lambda: [st.session_state.pop(key, None) for key in FILTERS])
+    chosen_dates = dates.date_input("Dates", (first, last), first, last, format="DD/MM/YYYY", key=FILTERS[0], bind="query-params")
+    chosen_categories = categories.multiselect("Category", sorted(payments.category.unique()), placeholder="All", key=FILTERS[1], bind="query-params")
+    low, high = amounts.slider("Amount", 0, top, (0, top), format="dollar", key=FILTERS[2], bind="query-params")
+    least, most = scores.slider("Risk score", lowest, 1.0, (lowest, 1.0), 0.01, key=FILTERS[3], bind="query-params")
+    st.button("Clear filters", on_click=st.session_state.update,
+              args=[dict(zip(FILTERS, ((first, last), [], (0, top), (lowest, 1.0))))])
     keep = payments.amount.between(low, high) & payments.score.round(2).between(least, most)
-    if len(chosen_dates) == 2:  # only one date while a person is still choosing
+    if len(chosen_dates) == 2:
         keep &= payments.paid_at.dt.date.between(*chosen_dates)
+    else:
+        st.markdown(":orange[Choose an end date too. Until then, the dates are not used.]")
     if chosen_categories:
         keep &= payments.category.isin(chosen_categories)
     return payments[keep]
@@ -142,7 +150,7 @@ def show_payment(row) -> None:
         if earlier.empty:
             st.write("This is the customer's first payment.")
         else:
-            st.dataframe(earlier, hide_index=True, column_config={
+            st.dataframe(earlier, hide_index=True, alt="Earlier payments by this customer", column_config={
                 "paid_at": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
                 "amount": st.column_config.NumberColumn("Amount", format="dollar"),
                 "category": "Category", "merchant": "Merchant",
@@ -154,8 +162,9 @@ def show_payment(row) -> None:
             st.write("No case yet. Start the agent in a terminal:")
         else:
             st.write("Already investigated: " + ", ".join(
-                f"case {c.investigation_id} ({STATUS[c.status].lower()})" for c in cases.itertuples())
-                + ". Read it on the Case reports page. To investigate again:")
+                f"case {c.investigation_id} ({STATUS[c.status].lower()})" for c in cases.itertuples()) + ".")
+            st.page_link(REPORTS, label="Open Case reports")
+            st.write("To investigate again, start the agent in a terminal:")
         st.code(f"uv run --env-file .env python -m agent.investigate payment {row.payment_id}", language=None, wrap_lines=True)
 
 
@@ -193,19 +202,20 @@ def waiting_cases(waiting: pd.DataFrame, cases: pd.DataFrame) -> None:
     with st.container(border=True):
         show_case(rows[number], cases)
         st.subheader("Your decision")
-        person = st.text_input("Your name", max_chars=100)
+        # Empty again for each case, so a second click never approves the next report.
+        person = st.text_input("Your name", max_chars=100, key=f"name_{number}", live=True)
         if person.strip():
             st.markdown(":gray[Your name will be saved with the report.]")
         else:
-            st.markdown(":gray[**Approve is off until you enter your name and press Enter.** "
+            st.markdown(":gray[**Approve is off until you enter your name.** "
                         "Every saved report records who approved it.]")
         with st.container(horizontal=True):
             if st.button("Approve report", type="primary", disabled=not person.strip()):
-                decide(harness.approve, number, person)
+                decide(f"Case {number} approved. Its report is saved.", harness.approve, number, person)
             with st.popover("Reject report"):
                 st.write(f"Case {number} will be closed and its report will not be saved. You cannot undo this.")
-                if st.button("Yes, reject it"):
-                    decide(harness.reject, number)
+                if st.button(f"Reject case {number}"):
+                    decide(f"Case {number} rejected.", harness.reject, number)
 
 
 def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
@@ -222,13 +232,13 @@ def other_cases(others: pd.DataFrame, cases: pd.DataFrame) -> None:
         "AI recommends": [(d or {}).get("recommendation", "no report").replace("_", " ").capitalize() for d in others.draft],
         "Payment": others.payment_id.astype(str),
     })
-    chosen = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row").selection.rows
+    chosen = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row", alt="Other cases").selection.rows
     if chosen:
         row = next(others.iloc[chosen].itertuples())
         with st.container(border=True):
             show_case(row, cases)
             if row.status == "approved":
-                st.text(f"Approved by {row.approved_by} on {row.approved_at:%d %B %Y, %H:%M}")
+                st.text(f"Approved by {row.approved_by} on {row.approved_at:%d %B %Y, %H:%M} UTC")
 
 
 def show_case(row, cases: pd.DataFrame) -> None:
@@ -260,7 +270,7 @@ def show_case(row, cases: pd.DataFrame) -> None:
                     "Time": [p["paid_at"] for p in earlier],
                     "Amount": [money(p["amount"]) for p in earlier],
                     "Category": [p["category"] for p in earlier],
-                }), hide_index=True)
+                }), hide_index=True, alt="This customer's last payments before this one")
     else:
         st.write("The agent has not used a tool yet.")
 
@@ -286,13 +296,13 @@ def facts(found: dict[str, dict], category: str) -> list[tuple[str, list[tuple[s
         if h["payments"]:
             lines += [("Average amount", money(h["average_amount"])), ("Biggest amount", money(h["biggest_amount"])),
                       ("At night, 22:00 to 06:00", f"{h['percent_at_night_22h_to_6h']}%")]
-        lines.append(("Last 24 hours", f"{h['payments_last_24_hours']} payments, {money(h['spent_last_24_hours'])}"))
+        lines.append(("Last 24 hours", f"{count(h['payments_last_24_hours'], 'payment')}, {money(h['spent_last_24_hours'])}"))
         if (big := h.get("payments_over_3_times_average_in_last_48_hours")) is not None:
             lines.append(("Over 3 times the average, last 48 hours", ", ".join(money(p["amount"]) for p in big) or "none"))
         groups.append((f"Customer, last {h['days']} days", lines))
     if s := found.get("similar_payments"):
         own, everyone = s["this_customer_same_category_before"], s["all_customers_same_category_last_30_days"]
-        lines = [("This customer before", f"{own['payments']:,} payments"
+        lines = [("This customer before", count(own["payments"], "payment")
                   + (f", {money(own['average_amount'])} on average" if own["payments"] else ""))]
         if own["payments"] and "payments_this_big_or_bigger" in own:
             lines.append(("This big or bigger", f"{own['payments_this_big_or_bigger']:,} of {own['payments']:,}"))
@@ -305,7 +315,7 @@ def facts(found: dict[str, dict], category: str) -> list[tuple[str, list[tuple[s
         if m["payments_last_30_days"]:
             lines += [("Average amount", money(m["average_amount"])), ("Biggest amount", money(m["biggest_amount"]))]
         before = m["earlier_payments_by_this_customer"]
-        lines.append(("This customer paid here before", f"yes, {before:,} payments" if before else "no"))
+        lines.append(("This customer paid here before", f"yes, {count(before, 'payment')}" if before else "no"))
         groups.append(("Merchant, last 30 days", lines))
     if f := found.get("model_score"):
         lines = [("Risk score", score_text(f["risk_score"])), ("Alert level", f"{f['alert_level']:.2f}"),
@@ -316,13 +326,14 @@ def facts(found: dict[str, dict], category: str) -> list[tuple[str, list[tuple[s
     return groups
 
 
-def decide(action, *values) -> None:
+def decide(done: str, action, *values) -> None:
     try:
         with connect("fraud_app") as conn:
             action(conn, *values)
     except ValueError as error:
-        st.error(str(error))
+        st.error(f"{error}. Reload the page to see the newest status.")
     else:
+        st.toast(done)
         st.rerun()
 
 
@@ -362,7 +373,8 @@ def model_results() -> None:
                                   tooltip=["Model", *(alt.Tooltip(c, format=".3f") for c in ("PR-AUC", "Low", "High"))])
     st.altair_chart((base.mark_rule(strokeWidth=2, color=ACCENT).encode(x=alt.X("Low:Q", title=None, scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(tickCount=5, grid=False)), x2="High:Q")
                      + base.mark_circle(size=100, color=ACCENT, opacity=1).encode(x="PR-AUC:Q")
-                     + base.mark_text(align="right", dx=-14, color=TEXT).encode(x="Low:Q", text="Label:N")).properties(height=170))
+                     + base.mark_text(align="right", dx=-14, color=TEXT, fontSize=12).encode(x="Low:Q", text="Label:N")).properties(height=170),
+                    alt="PR-AUC with its 95% interval: " + ", ".join(f"{row.Model} {row.Label}" for row in data.itertuples()))
     for name, gap in everyone["pytorch_minus"].items():
         low, high = gap["pr_auc_95"]
         answer = "better than" if low > 0 else "worse than" if high < 0 else "not proven different from"
@@ -411,7 +423,8 @@ def drift() -> None:
     st.altair_chart(heat.mark_rect(stroke=PAPER, strokeWidth=2).encode(
         color=alt.Color("PSI:Q", legend=None, scale=alt.Scale(type="threshold", domain=[0.1, 0.25], range=[ACCENT + "1A", ACCENT + "66", ACCENT])))
         + heat.mark_text().encode(text=alt.Text("PSI:Q", format=".2f"),
-                                  color=alt.condition("datum.PSI > 0.25", alt.value("white"), alt.value(TEXT))))
+                                  color=alt.condition("datum.PSI > 0.25", alt.value("white"), alt.value(TEXT))),
+        alt="PSI of each model input in each month. The changes of 0.1 or more are listed at the top of this page.")
 
     st.header("Fraud rate by month")
     st.write(f"The dashed line is the training data: {data['training_fraud_percent']:.2f}% of payments were fraud.")
@@ -421,7 +434,8 @@ def drift() -> None:
         tooltip=["Month", alt.Tooltip("fraud_percent", title="Fraud (%)", format=".2f"), alt.Tooltip("payments", title="Payments", format=",")])
     st.altair_chart(bars.mark_bar(color=ACCENT, size=24, cornerRadiusEnd=4)
                     + bars.mark_text(dy=10, color="white").encode(text=alt.Text("fraud_percent:Q", format=".2f"))
-                    + alt.Chart(pd.DataFrame({"y": [data["training_fraud_percent"]]})).mark_rule(color=GRAY, strokeDash=[4, 4]).encode(y="y:Q"))
+                    + alt.Chart(pd.DataFrame({"y": [data["training_fraud_percent"]]})).mark_rule(color=GRAY, strokeDash=[4, 4]).encode(y="y:Q"),
+                    alt="Fraud, % of payments: " + ", ".join(f"{m.Month} {m.fraud_percent:.2f}" for m in months.itertuples()))
 
 
 def agent_logs() -> None:
@@ -435,14 +449,14 @@ def agent_logs() -> None:
         st.info("No cases yet. Start the agent from a payment on the Risky payments page.")
         return
     tests = int(cases.is_test.sum())
-    st.markdown(f"**Every step of the agent is saved here.** There are {len(cases) - tests:,} normal cases "
-                f"and {tests:,} test cases that measured the agent.")
+    st.markdown(f"**Every step of the agent is saved here.** There are {count(len(cases) - tests, 'normal case')} "
+                f"and {count(tests, 'test run')} that measured the agent.")
 
     def status(case) -> str:
         return "Report written" if case.is_test and case.status == "waiting_for_approval" else STATUS[case.status]
 
     case = st.selectbox("Case", cases.itertuples(index=False), format_func=lambda c: (
-        f"{'Test case' if c.is_test else 'Case'} {c.investigation_id}: payment {c.payment_id}, {status(c).lower()}"))
+        f"{'Test run' if c.is_test else 'Case'} {c.investigation_id}: payment {c.payment_id}, {status(c).lower()}"))
     steps = read("SELECT step_number, kind, details, tokens, created_at FROM agent_steps "
                  "WHERE investigation_id = %s ORDER BY step_number", case.investigation_id)
     with st.container(horizontal=True, gap="medium"):
@@ -453,7 +467,7 @@ def agent_logs() -> None:
     if steps.empty:
         st.write("The agent has not done a step yet.")
         return
-    st.markdown(":gray[Open a step to see the saved data.]")
+    st.markdown(":gray[Open a step to see the saved data. Times are in UTC.]")
     for step in steps.itertuples():
         calls = [c["function"]["name"] for c in step.details.get("message", {}).get("tool_calls") or []]
         title = {"model": "The AI asked for " + (", ".join(calls) or "no tool"),
@@ -463,9 +477,10 @@ def agent_logs() -> None:
             st.code(json.dumps(step.details, indent=2, ensure_ascii=False), language=None, wrap_lines=True)
 
 
+REPORTS = st.Page(case_reports, title="Case reports", icon=":material/description:")
 page = st.navigation([
     st.Page(risky_payments, title="Risky payments", icon=":material/warning:"),
-    st.Page(case_reports, title="Case reports", icon=":material/description:"),
+    REPORTS,
     st.Page(model_results, title="Model results", icon=":material/analytics:"),
     st.Page(drift, title="Drift", icon=":material/timeline:"),
     st.Page(agent_logs, title="Agent logs", icon=":material/list_alt:"),
@@ -474,4 +489,7 @@ page = st.navigation([
 st.set_page_config(f"{page.title} | Payment Fraud Investigator", ":material/search:",
                    layout="centered" if page.title == "Case reports" else "wide")
 st.sidebar.markdown(":gray[Student project. All payments are simulated.]")
-page.run()
+try:
+    page.run()
+except psycopg.OperationalError:
+    st.error("The dashboard can't reach the database. Start it with: docker compose up -d --wait. Then reload this page.")
