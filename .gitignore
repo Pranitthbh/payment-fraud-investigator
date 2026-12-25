@@ -5,3 +5,7 @@ EXPLAIN.md
 __pycache__/
 .pytest_cache/
 .DS_Store
+mlflow.db*
+mlruns/
+mlartifacts/
+models/
