@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: fraud
+      POSTGRES_USER: fraud_admin
+      POSTGRES_PASSWORD: ${ADMIN_PASSWORD:?run scripts/make_env.py first}
+      AGENT_PASSWORD: ${AGENT_PASSWORD:?run scripts/make_env.py first}
+      APP_PASSWORD: ${APP_PASSWORD:?run scripts/make_env.py first}
+    ports:
+      - "127.0.0.1:5432:5432" # only this computer can connect
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db:/docker-entrypoint-initdb.d:ro # runs once, when the database is first created
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fraud_admin", "-d", "fraud"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  pgdata:
