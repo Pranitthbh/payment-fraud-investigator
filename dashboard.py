@@ -14,12 +14,14 @@ from agent import harness, tools
 from fraud.db import connect
 
 RESULTS = Path(__file__).parent / "results"
-BLUE, GRAY = "#257de0", "#666666"
+# The charts use the colours in .streamlit/config.toml.
+ACCENT, TEXT, GRAY, PAPER = (st.get_option(f"theme.{name}") for name in ("primaryColor", "textColor", "grayTextColor", "backgroundColor"))
 NAMES = {
     "logistic_regression": "Logistic regression",
     "gradient_boosting": "Gradient boosting",
     "pytorch": "PyTorch network",
 }
+INPUTS = {"distance_km": "distance (km)", "payments_last_day": "payments in last day", "hours_since_last": "hours since last payment"}
 STATUS = {
     "running": "In progress",
     "waiting_for_approval": "Waiting for you",
@@ -108,7 +110,7 @@ def filter_payments(payments: pd.DataFrame, level: float) -> pd.DataFrame:
     dates, categories, amounts, scores = st.columns(4, gap="medium")
     chosen_dates = dates.date_input("Dates", (first, last), first, last, format="DD/MM/YYYY", key=FILTERS[0])
     chosen_categories = categories.multiselect("Category", sorted(payments.category.unique()), placeholder="All", key=FILTERS[1])
-    low, high = amounts.slider("Amount", 0, top, (0, top), format="$%d", key=FILTERS[2])
+    low, high = amounts.slider("Amount", 0, top, (0, top), format="dollar", key=FILTERS[2])
     least, most = scores.slider("Risk score", lowest, 1.0, (lowest, 1.0), 0.01, key=FILTERS[3])
     st.button("Clear filters", on_click=lambda: [st.session_state.pop(key, None) for key in FILTERS])
     keep = payments.amount.between(low, high) & payments.score.round(2).between(least, most)
@@ -154,7 +156,7 @@ def show_payment(row) -> None:
             st.write("Already investigated: " + ", ".join(
                 f"case {c.investigation_id} ({STATUS[c.status].lower()})" for c in cases.itertuples())
                 + ". Read it on the Case reports page. To investigate again:")
-        st.code(f"uv run --env-file .env python -m agent.investigate payment {row.payment_id}", language="bash", wrap_lines=True)
+        st.code(f"uv run --env-file .env python -m agent.investigate payment {row.payment_id}", language=None, wrap_lines=True)
 
 
 def case_reports() -> None:
@@ -325,103 +327,140 @@ def decide(action, *values) -> None:
 
 
 def model_results() -> None:
-    st.header("Model results")
+    st.title("Model results")
     comparison, models = results("comparison"), results("models")
     if not comparison or not models:
-        st.info("Train the models first (see the README).")
+        st.info("No model results yet. Train the models first (see the README).")
         return
     everyone = comparison["all_customers"]
-    st.write(f"Tested on {everyone['payments']:,} payments from July to December 2020, {everyone['frauds']:,} of them fraud. "
-             "The models never saw these months during training.")
-    st.dataframe(pd.DataFrame([{
+    tests = {name: model["test"] for name, model in models.items()}
+    low, high = everyone["pytorch_minus"]["gradient_boosting"]["pr_auc_95"]
+    st.markdown(f"**PyTorch {'beat' if low > 0 else 'did not beat'} gradient boosting.** "
+                f"PyTorch found {tests['pytorch']['frauds_caught']:,} of {everyone['frauds']:,} frauds. "
+                f"Gradient boosting found {tests['gradient_boosting']['frauds_caught']:,}.")
+    locked, practice = results("agent_locked"), results("agent_open")
+    if locked:
+        s = locked["summary"]
+        st.markdown(f"**The agent is not proven better than the model score alone.** On {s['cases']} locked test cases, "
+                    f"the agent was right {s['agent_correct']} times and the score alone {s['score_alone_correct']} times.")
+
+    st.header("The three models")
+    st.write(f"Tested on {everyone['payments']:,} payments from July to December 2020. The models never saw these months during training.")
+    st.table(pd.DataFrame([{
         "Model": NAMES[name],
-        "Precision": f"{models[name]['test']['frauds_caught']:,} of {models[name]['test']['flagged']:,} flagged = {values['precision']:.1%}",
-        "Recall": f"{models[name]['test']['frauds_caught']:,} of {models[name]['test']['frauds']:,} frauds = {values['recall']:.1%}",
-        "PR-AUC (95% interval)": f"{values['pr_auc']:.3f} ({values['pr_auc_95'][0]:.3f} to {values['pr_auc_95'][1]:.3f})",
-    } for name, values in everyone["models"].items()]), hide_index=True)
+        "Frauds found (recall)": f"{test['frauds_caught']:,} of {test['frauds']:,} ({test['frauds_caught'] / test['frauds']:.1%})",
+        "Alerts that were fraud (precision)": f"{test['frauds_caught']:,} of {test['flagged']:,} ({test['frauds_caught'] / test['flagged']:.1%})",
+    } for name, test in tests.items()]), hide_index=True)
 
-    st.subheader("PR-AUC with its 95% interval")
-    data = pd.DataFrame([{"Model": NAMES[n], "PR-AUC": v["pr_auc"], "Low": v["pr_auc_95"][0], "High": v["pr_auc_95"][1]}
+    st.subheader("Overall quality (PR-AUC)")
+    st.write("PR-AUC measures how well a model puts frauds above honest payments. 1 is perfect. "
+             "The line shows the 95% interval: how much the result could change with other customers.")
+    data = pd.DataFrame([{"Model": NAMES[n], "PR-AUC": v["pr_auc"], "Low": v["pr_auc_95"][0], "High": v["pr_auc_95"][1],
+                          "Label": f"{v['pr_auc']:.3f} ({v['pr_auc_95'][0]:.3f} to {v['pr_auc_95'][1]:.3f})"}
                          for n, v in everyone["models"].items()])
-    base = alt.Chart(data).encode(y=alt.Y("Model:N", sort=None, title=None),
+    base = alt.Chart(data).encode(y=alt.Y("Model:N", sort=None, title=None, axis=alt.Axis(labelFlush=False)),
                                   tooltip=["Model", *(alt.Tooltip(c, format=".3f") for c in ("PR-AUC", "Low", "High"))])
-    st.altair_chart((base.mark_rule(strokeWidth=2, color=BLUE).encode(x=alt.X("Low:Q", title="PR-AUC (1 is perfect)", scale=alt.Scale(zero=False)), x2="High:Q")
-                     + base.mark_circle(size=120, color=BLUE, opacity=1).encode(x="PR-AUC:Q")).properties(height=170))
-
-    st.subheader("Does PyTorch beat the baselines?")
+    st.altair_chart((base.mark_rule(strokeWidth=2, color=ACCENT).encode(x=alt.X("Low:Q", title=None, scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(tickCount=5, grid=False)), x2="High:Q")
+                     + base.mark_circle(size=100, color=ACCENT, opacity=1).encode(x="PR-AUC:Q")
+                     + base.mark_text(align="right", dx=-14, color=TEXT).encode(x="Low:Q", text="Label:N")).properties(height=170))
     for name, gap in everyone["pytorch_minus"].items():
         low, high = gap["pr_auc_95"]
-        answer = "Yes" if low > 0 else "No, it is worse" if high < 0 else "Not proven"
-        st.markdown(f"- **{NAMES[name]}: {answer}.** Difference in PR-AUC {gap['pr_auc']:+.3f}, 95% interval {low:+.3f} to {high:+.3f}.")
-    st.caption("If the interval includes 0, the difference could be luck.")
+        answer = "better than" if low > 0 else "worse than" if high < 0 else "not proven different from"
+        st.markdown(f"- **PyTorch is {answer} {NAMES[name].lower()}.** The difference is {gap['pr_auc']:+.3f}, 95% interval {low:+.3f} to {high:+.3f}.")
+    st.markdown(":gray[If an interval includes 0, the difference could be luck.]")
 
-    agent_results()
-
-
-def agent_results() -> None:
-    st.subheader("Agent compared with the model score alone")
-    shown = False
-    for name, title in (("locked", "8 locked cases, used once"), ("open", "12 open cases, used while building")):
-        if data := results(f"agent_{name}"):
-            s, shown = data["summary"], True
-            st.markdown(f"- **{title}:** agent {s['agent_correct']} of {s['cases']} correct, "
-                        f"score alone {s['score_alone_correct']} of {s['cases']} correct.")
-    st.caption("These cases are hard on purpose: the model score was unsure about all of them." if shown else "Not tested yet.")
+    st.header("The agent and the score alone")
+    rows = [{"Test": title, "Agent was right": f"{d['summary']['agent_correct']} of {d['summary']['cases']}",
+             "Score alone was right": f"{d['summary']['score_alone_correct']} of {d['summary']['cases']}"}
+            for title, d in (("Locked cases, used once", locked), ("Practice cases, used while building", practice)) if d]
+    if not rows:
+        st.info("The agent is not tested yet (see the README).")
+        return
+    st.table(pd.DataFrame(rows), hide_index=True)
+    st.write("These cases are hard on purpose: the model was unsure about all of them. There are too few cases to prove a difference.")
 
 
 def drift() -> None:
-    st.header("Drift: has later data changed?")
+    st.title("Drift")
     data = results("drift")
     if not data:
-        st.info("Run the drift check first (see the README).")
+        st.info("No drift results yet. Run the drift check first (see the README).")
         return
-    st.write("Each month is compared with the training data. PSI under 0.1 means stable, 0.1 to 0.25 some change, over 0.25 a big change.")
-    rows = pd.DataFrame([{"Month": m["month"], "Feature": k.replace("_", " "), "PSI": v}
-                         for m in data["months"] for k, v in m["psi"].items()])
-    wide = rows.pivot(index="Feature", columns="Month", values="PSI")
-    worst = rows.loc[rows.PSI.idxmax()]
-    st.metric("Biggest change", f"{worst.PSI:.2f}", f"{worst.Feature}, {worst.Month}", delta_color="off", delta_arrow="off")
-    heat = alt.Chart(rows).encode(x=alt.X("Month:O", title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Feature:N", title=None),
-                                  tooltip=["Month", "Feature", alt.Tooltip("PSI", format=".3f")])
-    st.altair_chart(heat.mark_rect(stroke="white", strokeWidth=2).encode(
-        color=alt.Color("PSI:Q", scale=alt.Scale(range=["#cce3fd", "#0f4a96"], domain=[0, 0.25], clamp=True)))
+    months = pd.DataFrame(data["months"])
+    months["Month"] = pd.to_datetime(months.month).dt.strftime("%b")
+    names = pd.to_datetime(months.month).dt.month_name()
+    order = list(months.Month)
+    rows = pd.DataFrame([{"Month": m.Month, "Name": name, "Input": INPUTS.get(k, k.replace("_", " ")), "PSI": v}
+                         for m, name in zip(months.itertuples(), names) for k, v in m.psi.items()])
+    moved = rows[rows.PSI >= 0.1].sort_values("PSI", ascending=False)
+    if moved.empty:
+        st.markdown(f"**No month changed much.** From {names.iloc[0]} to {names.iloc[-1]} 2020, all model inputs stayed close to the training data.")
+    else:
+        st.markdown(f"**Only {' and '.join(moved.Name.unique())} changed.** " if moved.Name.nunique() < len(months) else "**Every month changed.** ")
+        st.markdown("\n".join(f"- {m.Name}: **{m.Input}** had a {'big' if m.PSI > 0.25 else 'medium'} change (PSI {m.PSI:.2f})." for m in moved.itertuples()))
+    lowest = months.fraud_percent.idxmin()
+    st.write(f"{names[lowest]} had the lowest fraud rate: {months.fraud_percent[lowest]:.2f}% of payments, "
+             f"compared with {data['training_fraud_percent']:.2f}% in the training data.")
+
+    st.header("Which model inputs changed")
+    st.write("Each month of 2020 is compared with the training data. PSI measures the change: "
+             "under 0.1 is stable, 0.1 to 0.25 is a medium change, over 0.25 is a big change.")
+    heat = alt.Chart(rows).encode(x=alt.X("Month:O", title=None, sort=order, axis=alt.Axis(labelAngle=0, labelOverlap=False, labelFlush=False)),
+                                  y=alt.Y("Input:N", title=None, axis=alt.Axis(labelLimit=200, labelFlush=False)),
+                                  tooltip=["Month", "Input", alt.Tooltip("PSI", format=".3f")])
+    st.altair_chart(heat.mark_rect(stroke=PAPER, strokeWidth=2).encode(
+        color=alt.Color("PSI:Q", legend=None, scale=alt.Scale(type="threshold", domain=[0.1, 0.25], range=[ACCENT + "1A", ACCENT + "66", ACCENT])))
         + heat.mark_text().encode(text=alt.Text("PSI:Q", format=".2f"),
-                                  color=alt.condition("datum.PSI > 0.14", alt.value("white"), alt.value("#191919"))))
-    st.subheader("Fraud rate by month")
-    fraud = pd.DataFrame([{"Month": m["month"], "Fraud (%)": m["fraud_percent"]} for m in data["months"]])
-    st.altair_chart(alt.Chart(fraud).mark_bar(color=BLUE, size=24, cornerRadiusEnd=4).encode(
-        x=alt.X("Month:O", title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Fraud (%):Q", title="Fraud, % of payments"),
-        tooltip=["Month", alt.Tooltip("Fraud (%)", format=".2f")])
-        + alt.Chart(pd.DataFrame({"y": [data["training_fraud_percent"]]})).mark_rule(color=GRAY, strokeDash=[4, 4]).encode(y="y:Q"))
-    st.caption(f"Dashed line: {data['training_fraud_percent']:.2f}% in the training data.")
-    with st.expander("PSI as a table"):
-        st.dataframe(wide.round(3))
+                                  color=alt.condition("datum.PSI > 0.25", alt.value("white"), alt.value(TEXT))))
+
+    st.header("Fraud rate by month")
+    st.write(f"The dashed line is the training data: {data['training_fraud_percent']:.2f}% of payments were fraud.")
+    bars = alt.Chart(months).encode(
+        x=alt.X("Month:O", title=None, sort=order, axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("fraud_percent:Q", title="Fraud, % of payments"),
+        tooltip=["Month", alt.Tooltip("fraud_percent", title="Fraud (%)", format=".2f"), alt.Tooltip("payments", title="Payments", format=",")])
+    st.altair_chart(bars.mark_bar(color=ACCENT, size=24, cornerRadiusEnd=4)
+                    + bars.mark_text(dy=10, color="white").encode(text=alt.Text("fraud_percent:Q", format=".2f"))
+                    + alt.Chart(pd.DataFrame({"y": [data["training_fraud_percent"]]})).mark_rule(color=GRAY, strokeDash=[4, 4]).encode(y="y:Q"))
 
 
 def agent_logs() -> None:
-    st.header("Agent logs")
+    st.title("Agent logs")
     cases = read("""
         SELECT investigation_id, payment_id, status, (saved_state->>'steps')::int AS steps,
-               (saved_state->>'tokens')::int AS tokens, coalesce(saved_state->>'evaluation', 'normal') AS kind
-        FROM investigations ORDER BY investigation_id DESC
+               (saved_state->>'tokens')::int AS tokens, saved_state ? 'evaluation' AS is_test
+        FROM investigations ORDER BY is_test, investigation_id DESC
     """)
     if cases.empty:
-        st.info("No cases yet.")
+        st.info("No cases yet. Start the agent from a payment on the Risky payments page.")
         return
+    tests = int(cases.is_test.sum())
+    st.markdown(f"**Every step of the agent is saved here.** There are {len(cases) - tests:,} normal cases "
+                f"and {tests:,} test cases that measured the agent.")
+
+    def status(case) -> str:
+        return "Report written" if case.is_test and case.status == "waiting_for_approval" else STATUS[case.status]
+
     case = st.selectbox("Case", cases.itertuples(index=False), format_func=lambda c: (
-        f"Case {c.investigation_id}: payment {c.payment_id}, {c.status}" + ("" if c.kind == "normal" else f" ({c.kind} test case)")))
-    left, middle, right = st.columns([2, 1, 1])
-    left.metric("Status", case.status.replace("_", " "))
-    middle.metric("Steps", case.steps)
-    right.metric("Tokens", f"{case.tokens:,}")
+        f"{'Test case' if c.is_test else 'Case'} {c.investigation_id}: payment {c.payment_id}, {status(c).lower()}"))
     steps = read("SELECT step_number, kind, details, tokens, created_at FROM agent_steps "
                  "WHERE investigation_id = %s ORDER BY step_number", case.investigation_id)
+    with st.container(horizontal=True, gap="medium"):
+        st.metric("Status", status(case), width="content")
+        st.metric("Steps", case.steps, width="content")
+        st.metric("Tokens", f"{case.tokens:,}", width="content", help="Tokens are the pieces of text the AI read and wrote.")
+    st.header("Steps")
+    if steps.empty:
+        st.write("The agent has not done a step yet.")
+        return
+    st.markdown(":gray[Open a step to see the saved data.]")
     for step in steps.itertuples():
         calls = [c["function"]["name"] for c in step.details.get("message", {}).get("tool_calls") or []]
-        title = {"model": "Model asked for " + (", ".join(calls) or "nothing"),
-                 "tool": f"Tool {step.details.get('name')} answered"}.get(step.kind, step.kind.replace("_", " "))
-        with st.expander(f"{step.step_number}. {title} ({step.created_at:%H:%M:%S}, {step.tokens:,} tokens)"):
-            st.json(step.details)
+        title = {"model": "The AI asked for " + (", ".join(calls) or "no tool"),
+                 "tool": f"The tool {step.details.get('name')} answered"}.get(step.kind, step.kind.replace("_", " ").capitalize())
+        used = f", {step.tokens:,} tokens" if step.tokens else ""
+        with st.expander(f"{step.step_number}. {title} :gray[({step.created_at:%H:%M:%S}{used})]"):
+            st.code(json.dumps(step.details, indent=2, ensure_ascii=False), language=None, wrap_lines=True)
 
 
 page = st.navigation([
