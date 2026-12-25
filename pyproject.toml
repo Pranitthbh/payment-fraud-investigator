@@ -2,7 +2,15 @@
 name = "payment-fraud-investigator"
 version = "0.1.0"
 requires-python = "==3.12.*"
-dependencies = ["psycopg[binary]>=3.3"]
+dependencies = ["pandas>=3.0", "psycopg[binary]>=3.3", "streamlit>=1.69"]
 
 [dependency-groups]
 dev = ["pytest>=9"]
+# Only needed to train and check the models, not for the agent or the dashboard.
+train = ["mlflow>=3.19", "scikit-learn>=1.10", "torch>=2.16"]
+
+[tool.uv]
+default-groups = ["dev", "train"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

@@ -1,0 +1,87 @@
+{
+  "logistic_regression": {
+    "settings": {
+      "alpha": 1.0
+    },
+    "version": "1",
+    "threshold": 0.23074883222579956,
+    "validation": {
+      "payments": 229040,
+      "frauds": 1296,
+      "flagged": 929,
+      "frauds_caught": 780,
+      "precision": 0.8396124865446717,
+      "recall": 0.6018518518518519,
+      "pr_auc": 0.718925655413944
+    },
+    "test": {
+      "payments": 525661,
+      "frauds": 2012,
+      "flagged": 1395,
+      "frauds_caught": 1112,
+      "precision": 0.7971326164874551,
+      "recall": 0.5526838966202783,
+      "pr_auc": 0.6579496684646458
+    }
+  },
+  "gradient_boosting": {
+    "settings": {
+      "learning_rate": 0.05,
+      "max_iter": 500,
+      "max_leaf_nodes": 63,
+      "min_samples_leaf": 200,
+      "l2_regularization": 10
+    },
+    "version": "1",
+    "threshold": 0.2229500437871368,
+    "validation": {
+      "payments": 229040,
+      "frauds": 1296,
+      "flagged": 1275,
+      "frauds_caught": 1225,
+      "precision": 0.9607843137254902,
+      "recall": 0.9452160493827161,
+      "pr_auc": 0.9828170954316727
+    },
+    "test": {
+      "payments": 525661,
+      "frauds": 2012,
+      "flagged": 1939,
+      "frauds_caught": 1844,
+      "precision": 0.9510056730273336,
+      "recall": 0.9165009940357853,
+      "pr_auc": 0.9709902649260129
+    }
+  },
+  "pytorch": {
+    "settings": {
+      "hidden": [
+        256,
+        128
+      ],
+      "dropout": 0.2,
+      "learning_rate": 0.001,
+      "fraud_weight": 1
+    },
+    "version": "1",
+    "threshold": 0.4387926459312439,
+    "validation": {
+      "payments": 229040,
+      "frauds": 1296,
+      "flagged": 1227,
+      "frauds_caught": 1201,
+      "precision": 0.9788101059494703,
+      "recall": 0.9266975308641975,
+      "pr_auc": 0.9793405675053755
+    },
+    "test": {
+      "payments": 525661,
+      "frauds": 2012,
+      "flagged": 1816,
+      "frauds_caught": 1774,
+      "precision": 0.9768722466960352,
+      "recall": 0.8817097415506958,
+      "pr_auc": 0.9644824128046601
+    }
+  }
+}
