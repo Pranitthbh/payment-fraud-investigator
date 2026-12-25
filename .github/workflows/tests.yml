@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv run python scripts/make_env.py
+      - run: docker compose up -d --wait db
+      - name: Load made-up payments
+        run: |
+          mkdir -p data
+          uv run python tests/make_sample.py data/sample.csv
+          uv run --env-file .env python scripts/load_data.py data/sample.csv
+      - run: uv run --env-file .env pytest

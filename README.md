@@ -43,7 +43,7 @@ payments fraud (score alone: 3). In three of its five mistakes it called a small
 shortly before, a rule that was added to its instructions while working on the open cases. What the agent does add is a
 written report with facts for the person who decides.
 
-![A report waiting for a person to approve it](docs/dashboard.png)
+![A case report: the facts from the tools, the AI's text and who approved it](docs/dashboard.png)
 
 ## How it works
 
@@ -75,7 +75,7 @@ docker compose up -d --wait                              # starts the database a
 uv run --env-file .env python scripts/load_data.py       # once: downloads (506 MB) and loads the payments
 ```
 
-The dashboard is at http://localhost:8501. It is empty until the models are trained:
+The dashboard is at http://localhost:8501. Its list of risky payments is empty until the models are trained:
 
 ```bash
 uv run --env-file .env python -m fraud.train             # models and scores
