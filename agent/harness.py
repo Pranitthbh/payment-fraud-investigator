@@ -25,6 +25,7 @@ How to work:
 Rules:
 - Use only facts returned by the tools. Never invent a number.
 - A stolen card is often used several times in a day or two. A small, normal-looking payment soon after unusually big payments can be part of the same fraud.
+- One big payment is not enough to call fraud, because honest customers also make big payments. Check in similar_payments if this customer paid this much before.
 - The model score is strong evidence, but it can be wrong. Only disagree with it when at least two facts from the other tools point the other way, and name those facts.
 - A new merchant alone does not mean fraud. Most customers often pay at new merchants."""
 

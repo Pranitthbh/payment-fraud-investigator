@@ -53,7 +53,8 @@ LIMIT 8
 
 SIMILAR = """
 SELECT (SELECT json_build_object('payments', count(*), 'average_amount', round(avg(amount), 2),
-                                 'biggest_amount', max(amount))
+                                 'biggest_amount', max(amount),
+                                 'payments_this_big_or_bigger', count(*) FILTER (WHERE amount >= %(amount)s))
         FROM payments
         WHERE customer_id = %(customer_id)s AND category = %(category)s AND payment_id < %(payment_id)s
        ) AS this_customer_same_category_before,

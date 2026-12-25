@@ -17,7 +17,10 @@ def main() -> None:
     with connect("fraud_app") as app, connect("fraud_agent", autocommit=True) as agent:
         case = options.number if options.action == "continue" else harness.start(app, agent, options.number)
         print(f"Case {case}: working (Ctrl+C stops it, 'continue {case}' continues it)")
-        print(f"Case {case}: {harness.run(app, agent, case)}")
+        try:
+            print(f"Case {case}: {harness.run(app, agent, case)}")
+        except KeyboardInterrupt:
+            raise SystemExit(f"\nStopped. Case {case} is saved.")
         draft = app.execute("SELECT saved_state->'draft' FROM investigations WHERE investigation_id = %s", [case]).fetchone()[0]
         if draft:
             print(f"\nRecommendation: {draft['recommendation']}\n{draft['report']}\n\nApprove or reject it in the dashboard.")
